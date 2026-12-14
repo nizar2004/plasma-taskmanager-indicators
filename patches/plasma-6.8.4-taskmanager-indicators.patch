@@ -1,0 +1,1193 @@
+diff --git a/applets/taskmanager/CMakeLists.txt b/applets/taskmanager/CMakeLists.txt
+index 6848151..3e70f3e 100644
+--- a/applets/taskmanager/CMakeLists.txt
++++ b/applets/taskmanager/CMakeLists.txt
+@@ -18,6 +18,8 @@ plasma_add_applet(org.kde.plasma.taskmanager
+         qml/TaskBadgeOverlay.qml
+         qml/TaskList.qml
+         qml/TaskProgressOverlay.qml
++        qml/TaskStateIndicators.qml
++        qml/TaskStateModel.qml
+         qml/Task.qml
+         qml/ToolTipDelegate.qml
+         qml/ToolTipInstance.qml
+diff --git a/applets/taskmanager/backend.cpp b/applets/taskmanager/backend.cpp
+index 1005d2a..4075346 100644
+--- a/applets/taskmanager/backend.cpp
++++ b/applets/taskmanager/backend.cpp
+@@ -27,6 +27,7 @@
+ #include <QAction>
+ #include <QActionGroup>
+ #include <QApplication>
++#include <QFile>
+ #include <QJsonArray>
+ #include <QMenu>
+ #include <QQuickItem>
+@@ -541,6 +542,32 @@ bool Backend::isApplication(const QUrl &url) const
+     return desktopFile.hasApplicationType();
+ }
+ 
++bool Backend::isRunningAsAdmin(qint64 pid) const
++{
++    if (pid <= 0) {
++        return false;
++    }
++
++    QFile statusFile(QStringLiteral("/proc/%1/status").arg(pid));
++    if (!statusFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
++        return false;
++    }
++
++    while (!statusFile.atEnd()) {
++        const QByteArray line = statusFile.readLine();
++        if (!line.startsWith("Uid:")) {
++            continue;
++        }
++
++        const QList<QByteArray> fields = line.simplified().split(' ');
++        // Uid: real, effective, saved set, filesystem. EUID detects sudo,
++        // pkexec and setuid applications without matching process names.
++        return fields.size() > 2 && fields.at(2) == "0";
++    }
++
++    return false;
++}
++
+ qint64 Backend::parentPid(qint64 pid) const
+ {
+     KSysGuard::Processes procs;
+diff --git a/applets/taskmanager/backend.h b/applets/taskmanager/backend.h
+index f95faee..4e9c0a8 100644
+--- a/applets/taskmanager/backend.h
++++ b/applets/taskmanager/backend.h
+@@ -62,6 +62,7 @@ public:
+     Q_INVOKABLE QRect globalRect(QQuickItem *item) const;
+ 
+     Q_INVOKABLE bool isApplication(const QUrl &url) const;
++    Q_INVOKABLE bool isRunningAsAdmin(qint64 pid) const;
+ 
+     Q_INVOKABLE qint64 parentPid(qint64 pid) const;
+ 
+diff --git a/applets/taskmanager/main.xml b/applets/taskmanager/main.xml
+index 8c3b687..c8e4a94 100644
+--- a/applets/taskmanager/main.xml
++++ b/applets/taskmanager/main.xml
+@@ -138,6 +138,19 @@
+       <label>Whether task buttons should change in appearance when the mouse pointer is above them.</label>
+       <default>true</default>
+     </entry>
++    <entry name="minimalIndicators" type="Bool">
++      <label>Whether to use minimal geometric app-state indicators around icons.</label>
++      <default>true</default>
++    </entry>
++    <entry name="activeIndicatorStyle" type="Enum">
++      <label>The focused-window indicator variant: 0 = Line, 1 = Bracket, 2 = Glow.</label>
++      <choices>
++        <choice name="Line"/>
++        <choice name="Bracket"/>
++        <choice name="Glow"/>
++      </choices>
++      <default>0</default>
++    </entry>
+     <entry name="maxTextLines" type="Int">
+       <label>The maximum number of text lines to show in a task button. 0 means no limit.</label>
+       <default>0</default>
+diff --git a/applets/taskmanager/qml/ConfigAppearance.qml b/applets/taskmanager/qml/ConfigAppearance.qml
+index 2588d5a..ff5b335 100644
+--- a/applets/taskmanager/qml/ConfigAppearance.qml
++++ b/applets/taskmanager/qml/ConfigAppearance.qml
+@@ -29,6 +29,8 @@ KCMUtils.SimpleKCM {
+     property alias cfg_maxStripes: maxStripes.value
+     property alias cfg_forceStripes: forceStripes.checked
+     property alias cfg_taskMaxWidth: taskMaxWidth.currentIndex
++    property alias cfg_minimalIndicators: minimalIndicators.checked
++    property alias cfg_activeIndicatorStyle: activeIndicatorStyle.currentIndex
+     property int cfg_iconSpacing: 0
+ 
+     Component.onCompleted: {
+@@ -93,6 +95,24 @@ KCMUtils.SimpleKCM {
+             text: i18nc("@option:check section General", "Fill free space on panel")
+         }
+ 
++        QQC2.CheckBox {
++            id: minimalIndicators
++            Layout.fillWidth: true
++            Kirigami.FormData.label: i18nc("@label for several checkboxes", "State indicators:")
++            text: i18nc("@option:check section State indicators", "Use minimal geometric marks around app icons")
++        }
++
++        QQC2.ComboBox {
++            id: activeIndicatorStyle
++            enabled: minimalIndicators.checked
++            Kirigami.FormData.label: i18nc("@label:listbox", "Focused window mark:")
++            model: [
++                i18nc("@item:inlistbox Focused window indicator", "Line"),
++                i18nc("@item:inlistbox Focused window indicator", "Bracket"),
++                i18nc("@item:inlistbox Focused window indicator", "Glow"),
++            ]
++        }
++
+         Item {
+             Kirigami.FormData.isSection: true
+             visible: !root.iconOnly
+diff --git a/applets/taskmanager/qml/Task.qml b/applets/taskmanager/qml/Task.qml
+index 6506fca..a43903b 100644
+--- a/applets/taskmanager/qml/Task.qml
++++ b/applets/taskmanager/qml/Task.qml
+@@ -65,6 +65,50 @@ PlasmaCore.ToolTipArea {
+     readonly property bool smartLauncherEnabled: !inPopup
+     property QtObject smartLauncherItem: null
+ 
++    readonly property bool minimalIndicators: Plasmoid.configuration.minimalIndicators
++    readonly property int windowCount: model.IsGroupParent ? Math.max(1, childCount) : (model.IsWindow ? 1 : 0)
++    readonly property bool isBackground: {
++        if (!model.IsWindow || model.IsOnAllVirtualDesktops) {
++            return false;
++        }
++        const desktops = model.VirtualDesktops;
++        return !!desktops && desktops.length > 0 && !desktops.includes(virtualDesktopInfo.currentDesktop);
++    }
++    readonly property bool isAdmin: model.AppPid > 0 && backend.isRunningAsAdmin(model.AppPid)
++    readonly property var nativeState: tasksRoot.taskStateModel.stateFor(model.AppId, model.StorageId, model.AppName, model.LauncherUrlWithoutIcon)
++    readonly property bool hasNotification: nativeState.notification || !!smartLauncherItem?.notification
++        || (!!smartLauncherItem?.countVisible && smartLauncherItem.count === 0)
++    readonly property bool needsAttention: model.IsDemandingAttention || !!smartLauncherItem?.urgent
++    readonly property bool isWorking: model.IsStartup || !!smartLauncherItem?.working
++    readonly property string statusText: smartLauncherItem?.status ?? ""
++    readonly property color statusColor: {
++        if ((smartLauncherItem?.statusColor ?? "").length > 0) {
++            return smartLauncherItem.statusColor;
++        }
++        switch (statusText.toLowerCase()) {
++        case "busy":
++            return "#f87171";
++        case "away":
++            return "#fbbf24";
++        case "offline":
++            return "#94a3b8";
++        default:
++            return "#22d3ee";
++        }
++    }
++    readonly property bool indicatorProgressVisible: nativeState.progressVisible || !!smartLauncherItem?.progressVisible
++    readonly property int indicatorProgress: nativeState.progressVisible ? nativeState.progress : (smartLauncherItem?.progress ?? 0)
++    readonly property string indicatorProgressState: {
++        const state = nativeState.progressVisible ? nativeState.progressState : (smartLauncherItem?.progressState ?? "running");
++        if (state === "failed") {
++            return "error";
++        }
++        if (state === "suspended") {
++            return "paused";
++        }
++        return state;
++    }
++
+     property Item audioStreamIcon: null
+     property var audioStreams: []
+     property bool delayAudioStreamIndicator: false
+@@ -467,6 +511,8 @@ PlasmaCore.ToolTipArea {
+     KSvg.FrameSvgItem {
+         id: frame
+ 
++        visible: !task.minimalIndicators
++
+         anchors {
+             fill: parent
+ 
+@@ -530,7 +576,8 @@ PlasmaCore.ToolTipArea {
+ 
+         anchors.fill: frame
+         asynchronous: true
+-        active: task.smartLauncherItem && task.smartLauncherItem.progressVisible
++        active: task.minimalIndicators ? task.indicatorProgressVisible
++            : (task.smartLauncherItem && task.smartLauncherItem.progressVisible)
+ 
+         source: "TaskProgressOverlay.qml"
+     }
+@@ -552,6 +599,7 @@ PlasmaCore.ToolTipArea {
+         asynchronous: true
+         active: height >= Kirigami.Units.iconSizes.small
+                 && task.smartLauncherItem && task.smartLauncherItem.countVisible
++                && (!task.minimalIndicators || task.smartLauncherItem.count > 0)
+         source: "TaskBadgeOverlay.qml"
+ 
+         function adjustMargin(isVertical: bool, size: real, margin: real): real {
+@@ -605,11 +653,18 @@ PlasmaCore.ToolTipArea {
+             anchors.centerIn: parent
+             width: Math.min(parent.width, parent.height)
+             height: width
+-            active: task.model.IsStartup
++            active: !task.minimalIndicators && task.model.IsStartup
+             sourceComponent: busyIndicator
+         }
+     }
+ 
++    TaskStateIndicators {
++        anchors.fill: iconBox
++        taskItem: task
++        visible: task.minimalIndicators && !task.inPopup
++        z: 10
++    }
++
+     PlasmaComponents3.Label {
+         id: label
+ 
+diff --git a/applets/taskmanager/qml/TaskBadgeOverlay.qml b/applets/taskmanager/qml/TaskBadgeOverlay.qml
+index 4dfada9..168e8fb 100644
+--- a/applets/taskmanager/qml/TaskBadgeOverlay.qml
++++ b/applets/taskmanager/qml/TaskBadgeOverlay.qml
+@@ -1,109 +1,48 @@
+ /*
+     SPDX-FileCopyrightText: 2016 Kai Uwe Broulik <kde@privat.broulik.de>
++    SPDX-FileCopyrightText: 2026 Nizar
+ 
+     SPDX-License-Identifier: GPL-2.0-or-later
+ */
+ 
+ import QtQuick
++
+ import org.kde.kirigami as Kirigami
+-import org.kde.graphicaleffects as KGraphicalEffects
+-import org.kde.plasma.plasmoid
++import org.kde.plasma.components as PlasmaComponents3
+ 
++// Compact numeric marker; no duplicate icon or shader mask is rendered.
+ Item {
+     id: root
+ 
+-    readonly property bool verySmallIcon:
+-        icon.width < Kirigami.Units.iconSizes.smallMedium ||
+-        icon.height < Kirigami.Units.iconSizes.smallMedium
+-    readonly property bool shiftBadgeDown: (Plasmoid.pluginName === "org.kde.plasma.icontasks") && task.audioStreamIcon !== null
+-    readonly property int badgeMaskY: shiftBadgeDown ? root.height - badgeRect.height : 0
+-    readonly property int offset: Math.round(Math.max(Kirigami.Units.smallSpacing / 2, badgeMask.width / 32))
+-    readonly property int extraHorizontalOffset: verySmallIcon && badgeRect.text.length > 2 ? -2 : 0
+-
+-
+-    // The small font is likely to not be small enough here for very space-constrained
+-    // panels; allow going this much under it.
+-    readonly property real smallestFractionOfSmallFontSize: 0.75
+-    // If the actual height is less, scale the font down. If it's greater, scale it up.
+-    readonly property int iconSizeForDefaultFontSize: Kirigami.Units.iconSizes.large
+-    readonly property real badgeScaleFactor: Math.max(smallestFractionOfSmallFontSize, icon.height / iconSizeForDefaultFontSize)
+-
+-    Item {
+-        id: badgeMask
+-        anchors.fill: parent
+-
+-        Rectangle {
+-
+-            anchors.right: parent.right
+-            anchors.rightMargin: -root.offset + root.extraHorizontalOffset
+-            y: root.badgeMaskY
+-
+-            Behavior on y {
+-                NumberAnimation { duration: Kirigami.Units.longDuration }
+-            }
+-
+-            visible: task.smartLauncherItem.countVisible
+-            width: badgeRect.width + root.offset * 2
+-            height: badgeRect.height + root.offset * 2
+-            radius: height
+-
+-            // Badge changes width based on number.
+-            onWidthChanged: maskShaderSource.scheduleUpdate()
+-            onVisibleChanged: maskShaderSource.scheduleUpdate()
+-            onYChanged: maskShaderSource.scheduleUpdate()
+-        }
+-    }
+-
+-    ShaderEffectSource {
+-        id: iconShaderSource
+-        sourceItem: icon
+-        hideSource: GraphicsInfo.api !== GraphicsInfo.Software
+-    }
+-
+-    ShaderEffectSource {
+-        id: maskShaderSource
+-        sourceItem: badgeMask
+-        hideSource: true
+-        live: false
+-    }
+-
+-    KGraphicalEffects.BadgeEffect {
+-        id: shader
+-
+-        anchors.fill: parent
+-        source: iconShaderSource
+-        mask: maskShaderSource
+-
+-        onWidthChanged: maskShaderSource.scheduleUpdate()
+-        onHeightChanged: maskShaderSource.scheduleUpdate()
+-    }
+-
+-    Kirigami.Badge {
+-        id: badgeRect
+-
+-        anchors.right: parent.right
+-        anchors.rightMargin: root.extraHorizontalOffset
+-        y: root.badgeMaskY + root.offset
+-
+-        Behavior on y {
+-            NumberAnimation { duration: Kirigami.Units.longDuration }
+-        }
+-
+-        visible: task.smartLauncherItem.countVisible
+-
+-        padding: Math.floor(root.badgeScaleFactor * 2)
+-
+-        font.pointSize: Math.floor((Kirigami.Theme.smallFont.pointSize * root.badgeScaleFactor))
+-
+-        text: {
+-            let unreadCount = task.smartLauncherItem.count;
+-            if (unreadCount > 9999) {
+-                return i18nc("'k' is a suffix for 'thousand'; keep to one character or else the badge could overflow!", "9k+");
+-            } else if (unreadCount > 999) {
+-                let rounded = Math.floor(unreadCount / 1000);
+-                return i18nc("'k' is a suffix for 'thousand'; keep to one character or else the badge could overflow!", "%1k", rounded);
+-            } else {
+-               return unreadCount.toLocaleString(Qt.locale(), 'f', 0);
++    readonly property int badgeHeight: icon.height < Kirigami.Units.iconSizes.smallMedium ? 12 : 14
++
++    Rectangle {
++        x: root.width - width + 3
++        y: -4
++        width: Math.max(root.badgeHeight, Math.ceil(countLabel.implicitWidth) + 6)
++        height: root.badgeHeight
++        radius: height / 2
++        color: "#e0474d5c"
++        border.width: 1
++        border.color: "#806b7280"
++
++        PlasmaComponents3.Label {
++            id: countLabel
++            anchors.centerIn: parent
++            padding: 0
++            color: "#f3f4f6"
++            font.pixelSize: Math.max(8, root.badgeHeight - 5)
++            font.bold: true
++            textFormat: Text.PlainText
++            text: {
++                const unreadCount = task.smartLauncherItem.count;
++                if (unreadCount > 9999) {
++                    return i18nc("'k' is a suffix for 'thousand'; keep to one character or else the badge could overflow!", "9k+");
++                } else if (unreadCount > 999) {
++                    const rounded = Math.floor(unreadCount / 1000);
++                    return i18nc("'k' is a suffix for 'thousand'; keep to one character or else the badge could overflow!", "%1k", rounded);
++                }
++                return unreadCount.toLocaleString(Qt.locale(), "f", 0);
+             }
+         }
+     }
+diff --git a/applets/taskmanager/qml/TaskProgressOverlay.qml b/applets/taskmanager/qml/TaskProgressOverlay.qml
+index 5068290..5e2f5cc 100644
+--- a/applets/taskmanager/qml/TaskProgressOverlay.qml
++++ b/applets/taskmanager/qml/TaskProgressOverlay.qml
+@@ -1,5 +1,6 @@
+ /*
+     SPDX-FileCopyrightText: 2016 Kai Uwe Broulik <kde@privat.broulik.de>
++    SPDX-FileCopyrightText: 2026 Nizar
+ 
+     SPDX-License-Identifier: GPL-2.0-or-later
+ */
+@@ -12,36 +13,68 @@ import org.kde.plasma.plasmoid
+ 
+ import plasma.applet.org.kde.plasma.taskmanager as TaskManagerApplet
+ 
+-T.ProgressBar {
++Item {
+     id: control
+ 
+-    implicitWidth: Math.max(implicitBackgroundWidth + leftInset + rightInset,
+-                            implicitContentWidth + leftPadding + rightPadding)
+-    implicitHeight: Math.max(implicitBackgroundHeight + topInset + bottomInset,
+-                             implicitContentHeight + topPadding + bottomPadding)
++    readonly property int minimalWidth: Math.max(12, Math.round(iconBox.width * 0.66))
++    readonly property color progressColor: task.indicatorProgressState === "error"
++        ? "#f87171" : (task.indicatorProgressState === "paused" ? "#fbbf24" : "#22d3ee")
+ 
+-    hoverEnabled: false
+-    padding: 0
+-
+-    from: 0
+-    to: 100
+-    value: task.smartLauncherItem.progress
++    function minimalX(): int {
++        const position = iconBox.mapToItem(control, 0, iconBox.height);
++        return Math.round(position.x + (iconBox.width - minimalWidth) / 2);
++    }
+ 
+-    contentItem: Item {
+-        clip: true
++    function minimalY(): int {
++        const position = iconBox.mapToItem(control, 0, iconBox.height);
++        return Math.round(position.y) + 3;
++    }
+ 
+-        KSvg.FrameSvgItem {
+-            id: progressFrame
++    // Preserve Plasma's original progress appearance when minimal indicators
++    // are disabled in the task manager's Appearance settings.
++    T.ProgressBar {
++        id: stockProgress
++        anchors.fill: parent
++        visible: !task.minimalIndicators
++        hoverEnabled: false
++        padding: 0
++        from: 0
++        to: 100
++        value: task.indicatorProgress
+ 
+-            LayoutMirroring.enabled: Application.layoutDirection === Qt.RightToLeft
+-            anchors.left: parent.left
+-            width: parent.width * control.position
+-            height: parent.height
++        contentItem: Item {
++            clip: true
+ 
+-            imagePath: "widgets/tasks"
+-            prefix: TaskManagerApplet.TaskTools.taskPrefix("progress", Plasmoid.location).concat(TaskManagerApplet.TaskTools.taskPrefix("hover", Plasmoid.location))
++            KSvg.FrameSvgItem {
++                LayoutMirroring.enabled: Application.layoutDirection === Qt.RightToLeft
++                anchors.left: parent.left
++                width: parent.width * stockProgress.position
++                height: parent.height
++                imagePath: "widgets/tasks"
++                prefix: TaskManagerApplet.TaskTools.taskPrefix("progress", Plasmoid.location).concat(TaskManagerApplet.TaskTools.taskPrefix("hover", Plasmoid.location))
++            }
+         }
++
++        background: null
+     }
+ 
+-    background: null
++    Rectangle {
++        id: minimalTrack
++        visible: task.minimalIndicators
++        x: control.minimalX()
++        y: control.minimalY()
++        width: control.minimalWidth
++        height: 2
++        color: "#3f4654"
++    }
++
++    Rectangle {
++        visible: task.minimalIndicators
++        x: minimalTrack.x
++        y: minimalTrack.y
++        width: Math.max(task.indicatorProgress > 0 ? 2 : 0,
++                        Math.round(minimalTrack.width * task.indicatorProgress / 100))
++        height: 2
++        color: control.progressColor
++    }
+ }
+diff --git a/applets/taskmanager/qml/TaskStateIndicators.qml b/applets/taskmanager/qml/TaskStateIndicators.qml
+new file mode 100644
+index 0000000..08c0b0d
+--- /dev/null
++++ b/applets/taskmanager/qml/TaskStateIndicators.qml
+@@ -0,0 +1,220 @@
++/*
++    SPDX-FileCopyrightText: 2026 Nizar
++
++    SPDX-License-Identifier: GPL-2.0-or-later
++*/
++
++import QtQuick
++import Qt5Compat.GraphicalEffects
++
++import org.kde.kirigami as Kirigami
++import org.kde.plasma.plasmoid
++
++// Pixel-aligned marks on the app icon's invisible bounding frame.
++Item {
++    id: root
++
++    required property var taskItem
++
++    readonly property var model: taskItem.model
++    readonly property int dotSize: width < Kirigami.Units.iconSizes.smallMedium ? 3 : 4
++    readonly property int lineHeight: 2
++    readonly property int bottomOffset: 3
++    readonly property bool badgeVisible: !!taskItem.smartLauncherItem
++        && taskItem.smartLauncherItem.countVisible && taskItem.smartLauncherItem.count > 0
++    readonly property bool suppressWindowMark: taskItem.indicatorProgressVisible
++    readonly property bool focused: model.IsActive && !suppressWindowMark
++    readonly property int focusedStyle: Plasmoid.configuration.activeIndicatorStyle
++    readonly property color normalColor: "#d8dde5"
++    readonly property color mutedColor: "#697386"
++    readonly property color cyanColor: "#22d3ee"
++    readonly property color amberColor: "#fbbf24"
++    readonly property color alertColor: "#facc15"
++
++    // Optional focused-window variant: a soft glow behind the invisible frame.
++    RectangularGlow {
++        visible: root.focused && root.focusedStyle === 2
++        x: -4
++        y: -4
++        width: root.width + 8
++        height: root.height + 8
++        glowRadius: 4
++        spread: 0.08
++        color: "#5260a5fa"
++        cornerRadius: 6
++        opacity: 0.65
++    }
++
++    // Optional focused-window variant: an open U-shaped container bracket.
++    Item {
++        visible: root.focused && root.focusedStyle === 1
++
++        Rectangle {
++            x: -3
++            y: Math.round(root.height * 0.22)
++            width: 1
++            height: Math.round(root.height * 0.78) + 2
++            color: root.normalColor
++        }
++        Rectangle {
++            x: -3
++            y: root.height + 2
++            width: root.width + 6
++            height: root.lineHeight
++            color: root.normalColor
++        }
++        Rectangle {
++            x: root.width + 2
++            y: Math.round(root.height * 0.22)
++            width: 1
++            height: Math.round(root.height * 0.78) + 2
++            color: root.normalColor
++        }
++    }
++
++    // Focused foreground window (default style): classic crisp underline.
++    Rectangle {
++        visible: root.focused && root.focusedStyle === 0
++        anchors.horizontalCenter: parent.horizontalCenter
++        y: root.height + root.bottomOffset
++        width: Math.round(root.width * 0.62)
++        height: root.lineHeight
++        color: root.normalColor
++    }
++
++    // Minimized window: same geometry, deliberately lower contrast.
++    Rectangle {
++        visible: !root.model.IsActive && root.model.IsMinimized && !root.suppressWindowMark
++        anchors.horizontalCenter: parent.horizontalCenter
++        y: root.height + root.bottomOffset
++        width: Math.round(root.width * 0.54)
++        height: root.lineHeight
++        color: root.mutedColor
++    }
++
++    // One open instance / two or more open instances.
++    Row {
++        visible: !root.model.IsActive && !root.model.IsMinimized && !root.taskItem.isBackground
++            && root.taskItem.windowCount > 0 && !root.suppressWindowMark
++        anchors.horizontalCenter: parent.horizontalCenter
++        y: root.height + root.bottomOffset
++        spacing: 3
++
++        Rectangle {
++            width: root.dotSize
++            height: root.dotSize
++            radius: width / 2
++            color: root.normalColor
++        }
++        Rectangle {
++            visible: root.taskItem.windowCount > 1
++            width: root.dotSize
++            height: root.dotSize
++            radius: width / 2
++            color: root.normalColor
++        }
++    }
++
++    // Window on another virtual desktop.
++    Rectangle {
++        visible: root.taskItem.isBackground && !root.model.IsActive && !root.model.IsMinimized
++            && !root.suppressWindowMark
++        x: -root.dotSize - 3
++        anchors.verticalCenter: parent.verticalCenter
++        width: root.dotSize
++        height: root.dotSize
++        radius: width / 2
++        color: root.mutedColor
++    }
++
++    // Favorite launcher with no running window.
++    Rectangle {
++        visible: root.model.IsLauncher && root.taskItem.windowCount === 0 && !root.model.IsStartup
++        anchors.horizontalCenter: parent.horizontalCenter
++        y: -root.dotSize - 2
++        width: root.dotSize
++        height: root.dotSize
++        radius: width / 2
++        color: root.mutedColor
++    }
++
++    // Elevated process (effective UID 0), supplied by the existing backend.
++    Kirigami.Icon {
++        visible: root.taskItem.isAdmin
++        anchors.horizontalCenter: parent.horizontalCenter
++        y: -5
++        width: 10
++        height: 10
++        source: "object-locked"
++        isMask: true
++        color: root.normalColor
++    }
++
++    // Optional application-reported online/connected status.
++    Rectangle {
++        id: statusDot
++        visible: root.taskItem.statusText.length > 0 && !root.badgeVisible
++        x: root.width - width + 1
++        y: -2
++        width: root.dotSize + 1
++        height: root.dotSize + 1
++        radius: width / 2
++        color: root.taskItem.statusColor
++    }
++
++    // Unread activity. A numeric count takes the same slot and suppresses this dot.
++    Rectangle {
++        visible: root.taskItem.hasNotification && !root.badgeVisible
++        x: root.width - width + 1 - (statusDot.visible ? statusDot.width + 3 : 0)
++        y: -2
++        width: root.dotSize + 1
++        height: root.dotSize + 1
++        radius: width / 2
++        color: root.normalColor
++    }
++
++    // Attention required, separate from failed-job red.
++    Rectangle {
++        visible: root.taskItem.needsAttention
++        x: root.width - width + 2
++        y: root.height - height - 1
++        width: root.dotSize + 2
++        height: root.dotSize + 2
++        radius: width / 2
++        color: root.alertColor
++        border.width: 1
++        border.color: "#66facc15"
++    }
++
++    // Startup/custom-busy spinner on the frame, never over the app icon itself.
++    Item {
++        id: workingSpinner
++        visible: root.taskItem.isWorking
++        x: root.width - 8
++        y: Math.round((root.height - 14) / 2)
++        width: 14
++        height: 14
++
++        Canvas {
++            anchors.fill: parent
++            onPaint: {
++                const context = getContext("2d");
++                context.reset();
++                context.strokeStyle = root.cyanColor;
++                context.lineWidth = 1.5;
++                context.lineCap = "round";
++                context.beginPath();
++                context.arc(width / 2, height / 2, 5, -Math.PI / 2, Math.PI);
++                context.stroke();
++            }
++        }
++
++        RotationAnimation on rotation {
++            running: workingSpinner.visible
++            from: 0
++            to: 360
++            duration: 1000
++            loops: Animation.Infinite
++        }
++    }
++}
+diff --git a/applets/taskmanager/qml/TaskStateModel.qml b/applets/taskmanager/qml/TaskStateModel.qml
+new file mode 100644
+index 0000000..c1b7741
+--- /dev/null
++++ b/applets/taskmanager/qml/TaskStateModel.qml
+@@ -0,0 +1,148 @@
++/*
++    SPDX-FileCopyrightText: 2026 Nizar
++
++    SPDX-License-Identifier: GPL-2.0-or-later
++*/
++
++import QtQuick
++
++import org.kde.notificationmanager as NotificationManager
++
++// Shared, read-only projection of Plasma's native notification/job model.
++// Keeping one model for the whole task manager avoids one DBus client per icon.
++QtObject {
++    id: root
++
++    property int revision: 0
++    property var stateByApp: ({})
++
++    property NotificationManager.Notifications notifications: NotificationManager.Notifications {
++        showJobs: true
++        showNotifications: true
++        showExpired: true
++        showDismissed: false
++        groupMode: NotificationManager.Notifications.GroupDisabled
++    }
++
++    property Connections notificationConnections: Connections {
++        target: root.notifications
++
++        function onDataChanged(): void {
++            root.rebuild();
++        }
++        function onRowsInserted(): void {
++            root.rebuild();
++        }
++        function onRowsRemoved(): void {
++            root.rebuild();
++        }
++        function onModelReset(): void {
++            root.rebuild();
++        }
++        function onLayoutChanged(): void {
++            root.rebuild();
++        }
++    }
++
++    function normalize(value: var): string {
++        let normalized = String(value || "").toLowerCase().trim();
++        normalized = normalized.replace(/^applications?:\/\//, "");
++        normalized = normalized.replace(/\.desktop$/, "");
++        return normalized.replace(/[^a-z0-9]+/g, "");
++    }
++
++    function blankState(): var {
++        return {
++            notification: false,
++            progressVisible: false,
++            progress: 0,
++            progressState: "running",
++            jobSeverity: 0,
++        };
++    }
++
++    function rebuild(): void {
++        const nextStates = {};
++        const model = root.notifications;
++        const roles = NotificationManager.Notifications;
++
++        for (let row = 0; row < model.rowCount(); ++row) {
++            const modelIndex = model.index(row, 0);
++            if (!modelIndex.valid) {
++                continue;
++            }
++
++            if (model.data(modelIndex, roles.ExpiredRole) || model.data(modelIndex, roles.DismissedRole)) {
++                continue;
++            }
++
++            const desktopKey = normalize(model.data(modelIndex, roles.DesktopEntryRole));
++            const nameKey = normalize(model.data(modelIndex, roles.ApplicationNameRole));
++            if (!desktopKey && !nameKey) {
++                continue;
++            }
++
++            const type = model.data(modelIndex, roles.TypeRole);
++            const isNotification = type === roles.NotificationType;
++            const isJob = type === roles.JobType;
++            if (!isNotification && !isJob) {
++                continue;
++            }
++
++            const unread = isNotification && !model.data(modelIndex, roles.ReadRole);
++            const error = isJob ? Number(model.data(modelIndex, roles.JobErrorRole)) || 0 : 0;
++            const jobState = isJob ? model.data(modelIndex, roles.JobStateRole) : roles.JobStateStopped;
++            const stopped = jobState === roles.JobStateStopped;
++            if (!unread && (!isJob || (stopped && error === 0))) {
++                continue;
++            }
++
++            const key = desktopKey || nameKey;
++            const state = nextStates[key] || root.blankState();
++
++            if (unread) {
++                state.notification = true;
++            }
++
++            if (isJob) {
++                const suspended = jobState === roles.JobStateSuspended;
++                const severity = error !== 0 ? 3 : (suspended ? 2 : 1);
++                const percentage = Math.max(0, Math.min(100, Number(model.data(modelIndex, roles.PercentageRole)) || 0));
++
++                if (!state.progressVisible || severity > state.jobSeverity
++                        || (severity === state.jobSeverity && percentage > state.progress)) {
++                    state.progressVisible = true;
++                    state.progress = percentage;
++                    state.progressState = error !== 0 ? "error" : (suspended ? "paused" : "running");
++                    state.jobSeverity = severity;
++                }
++            }
++
++            nextStates[key] = state;
++            if (nameKey) {
++                nextStates[nameKey] = state;
++            }
++        }
++
++        root.stateByApp = nextStates;
++        ++root.revision;
++    }
++
++    function stateFor(appId: var, storageId: var, appName: var, launcherUrl: var): var {
++        // Reading revision makes QML bindings re-evaluate after any model change.
++        const currentRevision = root.revision;
++        const launcherName = String(launcherUrl || "").split("/").pop();
++        const candidates = [appId, storageId, appName, launcherName];
++
++        for (let i = 0; i < candidates.length; ++i) {
++            const key = normalize(candidates[i]);
++            if (key && root.stateByApp[key]) {
++                return root.stateByApp[key];
++            }
++        }
++
++        return root.blankState();
++    }
++
++    Component.onCompleted: rebuild()
++}
+diff --git a/applets/taskmanager/qml/main.qml b/applets/taskmanager/qml/main.qml
+index 969460c..78fa316 100644
+--- a/applets/taskmanager/qml/main.qml
++++ b/applets/taskmanager/qml/main.qml
+@@ -39,6 +39,9 @@ PlasmoidItem {
+ 
+     readonly property Component contextMenuComponent: Qt.createComponent("ContextMenu.qml")
+     readonly property Component pulseAudioComponent: Qt.createComponent("PulseAudio.qml")
++    readonly property TaskStateModel taskStateModel: TaskStateModel {
++        id: taskStateModel
++    }
+ 
+     property alias taskList: taskList
+ 
+diff --git a/applets/taskmanager/smartlauncherbackend.cpp b/applets/taskmanager/smartlauncherbackend.cpp
+index 803b447..0d1419d 100644
+--- a/applets/taskmanager/smartlauncherbackend.cpp
++++ b/applets/taskmanager/smartlauncherbackend.cpp
+@@ -138,6 +138,34 @@ bool Backend::urgent(const QString &uri) const
+     return m_launchers.value(uri).urgent;
+ }
+ 
++QString Backend::progressState(const QString &uri) const
++{
++    return m_launchers.value(uri).progressState;
++}
++
++QString Backend::status(const QString &uri) const
++{
++    return m_launchers.value(uri).status;
++}
++
++QString Backend::statusColor(const QString &uri) const
++{
++    return m_launchers.value(uri).statusColor;
++}
++
++bool Backend::notification(const QString &uri) const
++{
++    if (!m_settings->badgesInTaskManager() || doNotDisturbMode() || m_badgeBlacklist.contains(uri)) {
++        return false;
++    }
++    return m_launchers.value(uri).notification;
++}
++
++bool Backend::working(const QString &uri) const
++{
++    return m_launchers.value(uri).working;
++}
++
+ QHash<QString, QString> Backend::unityMappingRules() const
+ {
+     return m_unityMappingRules;
+@@ -230,6 +258,29 @@ void Backend::update(const QString &uri, const QMap<QString, QVariant> &properti
+                            &Backend::progressVisible,
+                            &Backend::progressVisibleChanged);
+     updateLauncherProperty(storageId, properties, QStringLiteral("urgent"), &foundEntry->urgent, &Backend::urgent, &Backend::urgentChanged);
++
++    // Optional extensions to the Unity LauncherEntry API. Unknown properties are
++    // ignored by stock Plasma, so applications can opt in without breaking other docks.
++    updateLauncherProperty(storageId,
++                           properties,
++                           QStringLiteral("progress-state"),
++                           &foundEntry->progressState,
++                           &Backend::progressState,
++                           &Backend::progressStateChanged);
++    updateLauncherProperty(storageId, properties, QStringLiteral("status"), &foundEntry->status, &Backend::status, &Backend::statusChanged);
++    updateLauncherProperty(storageId,
++                           properties,
++                           QStringLiteral("status-color"),
++                           &foundEntry->statusColor,
++                           &Backend::statusColor,
++                           &Backend::statusColorChanged);
++    updateLauncherProperty(storageId,
++                           properties,
++                           QStringLiteral("notification"),
++                           &foundEntry->notification,
++                           &Backend::notification,
++                           &Backend::notificationChanged);
++    updateLauncherProperty(storageId, properties, QStringLiteral("working"), &foundEntry->working, &Backend::working, &Backend::workingChanged);
+ }
+ 
+ void Backend::onServiceUnregistered(const QString &service)
+diff --git a/applets/taskmanager/smartlauncherbackend.h b/applets/taskmanager/smartlauncherbackend.h
+index 5354efb..b5e34de 100644
+--- a/applets/taskmanager/smartlauncherbackend.h
++++ b/applets/taskmanager/smartlauncherbackend.h
+@@ -9,6 +9,7 @@
+ #include <QDBusContext>
+ #include <QHash>
+ #include <QObject>
++#include <QString>
+ #include <QVariantMap>
+ 
+ #include <jobsmodel.h>
+@@ -29,6 +30,11 @@ struct Entry {
+     int progress = 0;
+     bool progressVisible = false;
+     bool urgent = false;
++    QString progressState = QStringLiteral("running");
++    QString status;
++    QString statusColor;
++    bool notification = false;
++    bool working = false;
+ };
+ 
+ class Backend : public QObject, protected QDBusContext
+@@ -46,6 +52,11 @@ public:
+     int progress(const QString &uri) const;
+     bool progressVisible(const QString &uri) const;
+     bool urgent(const QString &uri) const;
++    QString progressState(const QString &uri) const;
++    QString status(const QString &uri) const;
++    QString statusColor(const QString &uri) const;
++    bool notification(const QString &uri) const;
++    bool working(const QString &uri) const;
+ 
+     QHash<QString, QString> unityMappingRules() const;
+ 
+@@ -55,6 +66,11 @@ Q_SIGNALS:
+     void progressChanged(const QString &uri, int progress);
+     void progressVisibleChanged(const QString &uri, bool progressVisible);
+     void urgentChanged(const QString &uri, bool urgent);
++    void progressStateChanged(const QString &uri, QString progressState);
++    void statusChanged(const QString &uri, QString status);
++    void statusColorChanged(const QString &uri, QString statusColor);
++    void notificationChanged(const QString &uri, bool notification);
++    void workingChanged(const QString &uri, bool working);
+ 
+     void reloadRequested(const QString &uri);
+     void launcherRemoved(const QString &uri);
+diff --git a/applets/taskmanager/smartlauncheritem.cpp b/applets/taskmanager/smartlauncheritem.cpp
+index 2eadd2f..caf7b73 100644
+--- a/applets/taskmanager/smartlauncheritem.cpp
++++ b/applets/taskmanager/smartlauncheritem.cpp
+@@ -74,6 +74,36 @@ void Item::init()
+         }
+     });
+ 
++    connect(m_backendPtr.get(), &Backend::progressStateChanged, this, [this](const QString &uri, const QString &progressState) {
++        if (uri.isEmpty() || m_storageId == uri) {
++            setProgressState(progressState);
++        }
++    });
++
++    connect(m_backendPtr.get(), &Backend::statusChanged, this, [this](const QString &uri, const QString &status) {
++        if (uri.isEmpty() || m_storageId == uri) {
++            setStatus(status);
++        }
++    });
++
++    connect(m_backendPtr.get(), &Backend::statusColorChanged, this, [this](const QString &uri, const QString &statusColor) {
++        if (uri.isEmpty() || m_storageId == uri) {
++            setStatusColor(statusColor);
++        }
++    });
++
++    connect(m_backendPtr.get(), &Backend::notificationChanged, this, [this](const QString &uri, bool notification) {
++        if (uri.isEmpty() || m_storageId == uri) {
++            setNotification(notification);
++        }
++    });
++
++    connect(m_backendPtr.get(), &Backend::workingChanged, this, [this](const QString &uri, bool working) {
++        if (uri.isEmpty() || m_storageId == uri) {
++            setWorking(working);
++        }
++    });
++
+     m_inited = true;
+ }
+ 
+@@ -92,6 +122,11 @@ void Item::populate()
+     setProgress(m_backendPtr->progress(m_storageId));
+     setProgressVisible(m_backendPtr->progressVisible(m_storageId));
+     setUrgent(m_backendPtr->urgent(m_storageId));
++    setProgressState(m_backendPtr->progressState(m_storageId));
++    setStatus(m_backendPtr->status(m_storageId));
++    setStatusColor(m_backendPtr->statusColor(m_storageId));
++    setNotification(m_backendPtr->notification(m_storageId));
++    setWorking(m_backendPtr->working(m_storageId));
+ }
+ 
+ void Item::clear()
+@@ -101,6 +136,11 @@ void Item::clear()
+     setProgress(0);
+     setProgressVisible(false);
+     setUrgent(false);
++    setProgressState(QStringLiteral("running"));
++    setStatus(QString());
++    setStatusColor(QString());
++    setNotification(false);
++    setWorking(false);
+ }
+ 
+ QUrl Item::launcherUrl() const
+@@ -222,4 +262,69 @@ void Item::setUrgent(bool urgent)
+     }
+ }
+ 
++QString Item::progressState() const
++{
++    return m_progressState;
++}
++
++void Item::setProgressState(const QString &progressState)
++{
++    if (m_progressState != progressState) {
++        m_progressState = progressState;
++        Q_EMIT progressStateChanged(progressState);
++    }
++}
++
++QString Item::status() const
++{
++    return m_status;
++}
++
++void Item::setStatus(const QString &status)
++{
++    if (m_status != status) {
++        m_status = status;
++        Q_EMIT statusChanged(status);
++    }
++}
++
++QString Item::statusColor() const
++{
++    return m_statusColor;
++}
++
++void Item::setStatusColor(const QString &statusColor)
++{
++    if (m_statusColor != statusColor) {
++        m_statusColor = statusColor;
++        Q_EMIT statusColorChanged(statusColor);
++    }
++}
++
++bool Item::notification() const
++{
++    return m_notification;
++}
++
++void Item::setNotification(bool notification)
++{
++    if (m_notification != notification) {
++        m_notification = notification;
++        Q_EMIT notificationChanged(notification);
++    }
++}
++
++bool Item::working() const
++{
++    return m_working;
++}
++
++void Item::setWorking(bool working)
++{
++    if (m_working != working) {
++        m_working = working;
++        Q_EMIT workingChanged(working);
++    }
++}
++
+ #include "moc_smartlauncheritem.cpp"
+diff --git a/applets/taskmanager/smartlauncheritem.h b/applets/taskmanager/smartlauncheritem.h
+index eb06b43..24303f7 100644
+--- a/applets/taskmanager/smartlauncheritem.h
++++ b/applets/taskmanager/smartlauncheritem.h
+@@ -28,6 +28,11 @@ class Item : public QObject
+     Q_PROPERTY(int progress READ progress NOTIFY progressChanged)
+     Q_PROPERTY(bool progressVisible READ progressVisible NOTIFY progressVisibleChanged)
+     Q_PROPERTY(bool urgent READ urgent NOTIFY urgentChanged)
++    Q_PROPERTY(QString progressState READ progressState NOTIFY progressStateChanged)
++    Q_PROPERTY(QString status READ status NOTIFY statusChanged)
++    Q_PROPERTY(QString statusColor READ statusColor NOTIFY statusColorChanged)
++    Q_PROPERTY(bool notification READ notification NOTIFY notificationChanged)
++    Q_PROPERTY(bool working READ working NOTIFY workingChanged)
+ 
+ public:
+     explicit Item(QObject *parent = nullptr);
+@@ -41,6 +46,11 @@ public:
+     int progress() const;
+     bool progressVisible() const;
+     bool urgent() const;
++    QString progressState() const;
++    QString status() const;
++    QString statusColor() const;
++    bool notification() const;
++    bool working() const;
+ 
+ Q_SIGNALS:
+     void launcherUrlChanged(const QUrl &launcherUrl);
+@@ -50,6 +60,11 @@ Q_SIGNALS:
+     void progressChanged(int progress);
+     void progressVisibleChanged(bool progressVisible);
+     void urgentChanged(bool urgent);
++    void progressStateChanged(const QString &progressState);
++    void statusChanged(const QString &status);
++    void statusColorChanged(const QString &statusColor);
++    void notificationChanged(bool notification);
++    void workingChanged(bool working);
+ 
+ private:
+     void init();
+@@ -62,6 +77,11 @@ private:
+     void setProgress(int progress);
+     void setProgressVisible(bool progressVisible);
+     void setUrgent(bool urgent);
++    void setProgressState(const QString &progressState);
++    void setStatus(const QString &status);
++    void setStatusColor(const QString &statusColor);
++    void setNotification(bool notification);
++    void setWorking(bool working);
+ 
+     static std::weak_ptr<Backend> s_backend;
+ 
+@@ -77,6 +97,11 @@ private:
+     int m_progress = 0;
+     bool m_progressVisible = false;
+     bool m_urgent = false;
++    QString m_progressState = QStringLiteral("running");
++    QString m_status;
++    QString m_statusColor;
++    bool m_notification = false;
++    bool m_working = false;
+ };
+ 
+ } // namespace SmartLauncher

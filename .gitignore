@@ -1,0 +1,14 @@
+# Build products
+build/
+cmake-build-*/
+*.so
+*.o
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Editors and OS
+.DS_Store
+*.swp
+*~
