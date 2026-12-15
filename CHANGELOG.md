@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1 — 2026-12-15
+
+- Fixed a null-model crash in the state indicators: the task model is torn down before the
+  task item itself, and every access to `IsActive`, `IsMinimized` and `IsLauncher` is now
+  guarded. This removes the `TypeError: Cannot read property 'IsActive' of null` messages
+  that were written to the journal while tasks were closed.
+
 ## 1.1.0 — 2026-12-14
 
 - Added minimal Dot, Double dots, Line, Badge, Bracket, and Glow styles for KDE Plasma 6.8.4.

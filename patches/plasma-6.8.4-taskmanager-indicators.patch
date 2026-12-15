@@ -483,10 +483,10 @@ index 5068290..5e2f5cc 100644
  }
 diff --git a/applets/taskmanager/qml/TaskStateIndicators.qml b/applets/taskmanager/qml/TaskStateIndicators.qml
 new file mode 100644
-index 0000000..08c0b0d
+index 0000000..22f503d
 --- /dev/null
 +++ b/applets/taskmanager/qml/TaskStateIndicators.qml
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,225 @@
 +/*
 +    SPDX-FileCopyrightText: 2026 Nizar
 +
@@ -506,13 +506,18 @@ index 0000000..08c0b0d
 +    required property var taskItem
 +
 +    readonly property var model: taskItem.model
++    // The model is torn down before the item itself, so it can be null while
++    // the indicators are still alive. Guard every access to it.
++    readonly property bool modelValid: model !== null && model !== undefined
++    readonly property bool modelActive: modelValid && model.IsActive
++    readonly property bool modelMinimized: modelValid && model.IsMinimized
 +    readonly property int dotSize: width < Kirigami.Units.iconSizes.smallMedium ? 3 : 4
 +    readonly property int lineHeight: 2
 +    readonly property int bottomOffset: 3
 +    readonly property bool badgeVisible: !!taskItem.smartLauncherItem
 +        && taskItem.smartLauncherItem.countVisible && taskItem.smartLauncherItem.count > 0
 +    readonly property bool suppressWindowMark: taskItem.indicatorProgressVisible
-+    readonly property bool focused: model.IsActive && !suppressWindowMark
++    readonly property bool focused: modelActive && !suppressWindowMark
 +    readonly property int focusedStyle: Plasmoid.configuration.activeIndicatorStyle
 +    readonly property color normalColor: "#d8dde5"
 +    readonly property color mutedColor: "#697386"
@@ -573,7 +578,7 @@ index 0000000..08c0b0d
 +
 +    // Minimized window: same geometry, deliberately lower contrast.
 +    Rectangle {
-+        visible: !root.model.IsActive && root.model.IsMinimized && !root.suppressWindowMark
++        visible: !root.modelActive && root.modelMinimized && !root.suppressWindowMark
 +        anchors.horizontalCenter: parent.horizontalCenter
 +        y: root.height + root.bottomOffset
 +        width: Math.round(root.width * 0.54)
@@ -583,7 +588,7 @@ index 0000000..08c0b0d
 +
 +    // One open instance / two or more open instances.
 +    Row {
-+        visible: !root.model.IsActive && !root.model.IsMinimized && !root.taskItem.isBackground
++        visible: !root.modelActive && !root.modelMinimized && !root.taskItem.isBackground
 +            && root.taskItem.windowCount > 0 && !root.suppressWindowMark
 +        anchors.horizontalCenter: parent.horizontalCenter
 +        y: root.height + root.bottomOffset
@@ -606,7 +611,7 @@ index 0000000..08c0b0d
 +
 +    // Window on another virtual desktop.
 +    Rectangle {
-+        visible: root.taskItem.isBackground && !root.model.IsActive && !root.model.IsMinimized
++        visible: root.taskItem.isBackground && !root.modelActive && !root.modelMinimized
 +            && !root.suppressWindowMark
 +        x: -root.dotSize - 3
 +        anchors.verticalCenter: parent.verticalCenter
@@ -618,7 +623,7 @@ index 0000000..08c0b0d
 +
 +    // Favorite launcher with no running window.
 +    Rectangle {
-+        visible: root.model.IsLauncher && root.taskItem.windowCount === 0 && !root.model.IsStartup
++        visible: root.modelValid && root.model.IsLauncher && root.taskItem.windowCount === 0 && !root.model.IsStartup
 +        anchors.horizontalCenter: parent.horizontalCenter
 +        y: -root.dotSize - 2
 +        width: root.dotSize
