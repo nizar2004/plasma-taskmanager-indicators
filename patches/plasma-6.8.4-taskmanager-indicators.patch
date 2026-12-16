@@ -1,5 +1,5 @@
 diff --git a/applets/taskmanager/CMakeLists.txt b/applets/taskmanager/CMakeLists.txt
-index 6848151..3e70f3e 100644
+index 6848151859e2a4b9313eb761016fd95db8ab5b3b..3e70f3e343c8d95a294a7f74880e0b9b57ddb24d 100644
 --- a/applets/taskmanager/CMakeLists.txt
 +++ b/applets/taskmanager/CMakeLists.txt
 @@ -18,6 +18,8 @@ plasma_add_applet(org.kde.plasma.taskmanager
@@ -12,7 +12,7 @@ index 6848151..3e70f3e 100644
          qml/ToolTipDelegate.qml
          qml/ToolTipInstance.qml
 diff --git a/applets/taskmanager/backend.cpp b/applets/taskmanager/backend.cpp
-index 1005d2a..4075346 100644
+index 1005d2a98135b14e11e74c2dd5a808463c52b8b5..4075346655176c46b47a37775abd8bea282bed93 100644
 --- a/applets/taskmanager/backend.cpp
 +++ b/applets/taskmanager/backend.cpp
 @@ -27,6 +27,7 @@
@@ -57,7 +57,7 @@ index 1005d2a..4075346 100644
  {
      KSysGuard::Processes procs;
 diff --git a/applets/taskmanager/backend.h b/applets/taskmanager/backend.h
-index f95faee..4e9c0a8 100644
+index f95faee70b7f191814845bffed2a2d25d31fb94b..4e9c0a8282fde9d0892d8911fdd6ea5f249ed8d7 100644
 --- a/applets/taskmanager/backend.h
 +++ b/applets/taskmanager/backend.h
 @@ -62,6 +62,7 @@ public:
@@ -69,7 +69,7 @@ index f95faee..4e9c0a8 100644
      Q_INVOKABLE qint64 parentPid(qint64 pid) const;
  
 diff --git a/applets/taskmanager/main.xml b/applets/taskmanager/main.xml
-index 8c3b687..c8e4a94 100644
+index 8c3b68785b9b9c590b5fb2ef19a9e8f3fcb254d0..c8e4a94c53b1cc180f4b683e3a0c15c57b67e0f3 100644
 --- a/applets/taskmanager/main.xml
 +++ b/applets/taskmanager/main.xml
 @@ -138,6 +138,19 @@
@@ -93,7 +93,7 @@ index 8c3b687..c8e4a94 100644
        <label>The maximum number of text lines to show in a task button. 0 means no limit.</label>
        <default>0</default>
 diff --git a/applets/taskmanager/qml/ConfigAppearance.qml b/applets/taskmanager/qml/ConfigAppearance.qml
-index 2588d5a..ff5b335 100644
+index 2588d5ab61040d9b71b5a64c272212803768e9dc..ff5b3359ec75d1399f6d81dea25c1d810fbf9d0c 100644
 --- a/applets/taskmanager/qml/ConfigAppearance.qml
 +++ b/applets/taskmanager/qml/ConfigAppearance.qml
 @@ -29,6 +29,8 @@ KCMUtils.SimpleKCM {
@@ -131,28 +131,67 @@ index 2588d5a..ff5b335 100644
              Kirigami.FormData.isSection: true
              visible: !root.iconOnly
 diff --git a/applets/taskmanager/qml/Task.qml b/applets/taskmanager/qml/Task.qml
-index 6506fca..a43903b 100644
+index 6506fca5ee2ef65af310ae6f904338ae9e4449fa..9dc43f209c8a5c424bbcf2649ad24d8f8382ade8 100644
 --- a/applets/taskmanager/qml/Task.qml
 +++ b/applets/taskmanager/qml/Task.qml
-@@ -65,6 +65,50 @@ PlasmaCore.ToolTipArea {
+@@ -65,6 +65,89 @@ PlasmaCore.ToolTipArea {
      readonly property bool smartLauncherEnabled: !inPopup
      property QtObject smartLauncherItem: null
  
 +    readonly property bool minimalIndicators: Plasmoid.configuration.minimalIndicators
-+    readonly property int windowCount: model.IsGroupParent ? Math.max(1, childCount) : (model.IsWindow ? 1 : 0)
-+    readonly property bool isBackground: {
-+        if (!model.IsWindow || model.IsOnAllVirtualDesktops) {
++    readonly property bool modelValid: model !== null && model !== undefined
++    readonly property int windowCount: !modelValid ? 0
++        : (model.IsGroupParent ? Math.max(1, childCount) : (model.IsWindow ? 1 : 0))
++    readonly property bool isOnCurrentVirtualDesktop: {
++        if (!modelValid || !model.IsWindow || model.IsOnAllVirtualDesktops
++                || virtualDesktopInfo.numberOfDesktops <= 1) {
++            return true;
++        }
++        const desktops = model.VirtualDesktops || [];
++        if (desktops.length === 0) {
 +            return false;
 +        }
-+        const desktops = model.VirtualDesktops;
-+        return !!desktops && desktops.length > 0 && !desktops.includes(virtualDesktopInfo.currentDesktop);
++        const windowScreen = model.ScreenGeometry;
++        if (!windowScreen) {
++            return true;
++        }
++        const currentDesktop = virtualDesktopInfo.currentDesktopByScreenGeometry(windowScreen);
++        return desktops.some(desktop => String(desktop) === String(currentDesktop));
 +    }
-+    readonly property bool isAdmin: model.AppPid > 0 && backend.isRunningAsAdmin(model.AppPid)
-+    readonly property var nativeState: tasksRoot.taskStateModel.stateFor(model.AppId, model.StorageId, model.AppName, model.LauncherUrlWithoutIcon)
++    readonly property bool isOnCurrentActivity: {
++        if (!modelValid || !model.IsWindow) {
++            return true;
++        }
++        const activities = model.Activities || [];
++        // An empty activity list means the window is available on all activities.
++        return activities.length === 0 || activities.some(activity =>
++            String(activity) === String(activityInfo.currentActivity)
++            || String(activity) === String(activityInfo.nullUuid));
++    }
++    readonly property bool isOnCurrentScreen: {
++        if (!modelValid || !model.IsWindow) {
++            return true;
++        }
++        const windowScreen = model.ScreenGeometry;
++        const panelScreen = Plasmoid.containment.screenGeometry;
++        if (!windowScreen || !panelScreen) {
++            return true;
++        }
++        return windowScreen.x === panelScreen.x && windowScreen.y === panelScreen.y
++            && windowScreen.width === panelScreen.width && windowScreen.height === panelScreen.height;
++    }
++    readonly property bool isBackground: modelValid && model.IsWindow
++        && (!isOnCurrentVirtualDesktop || !isOnCurrentActivity || !isOnCurrentScreen)
++    readonly property bool isAdmin: modelValid && model.AppPid > 0 && backend.isRunningAsAdmin(model.AppPid)
++    readonly property var nativeState: tasksRoot.taskStateModel.stateFor(
++        modelValid ? model.AppId : "",
++        modelValid ? model.StorageId : "",
++        modelValid ? model.AppName : "",
++        modelValid ? model.LauncherUrlWithoutIcon : "")
 +    readonly property bool hasNotification: nativeState.notification || !!smartLauncherItem?.notification
 +        || (!!smartLauncherItem?.countVisible && smartLauncherItem.count === 0)
-+    readonly property bool needsAttention: model.IsDemandingAttention || !!smartLauncherItem?.urgent
-+    readonly property bool isWorking: model.IsStartup || !!smartLauncherItem?.working
++    readonly property bool needsAttention: (modelValid && model.IsDemandingAttention) || !!smartLauncherItem?.urgent
++    readonly property bool isWorking: (modelValid && model.IsStartup) || !!smartLauncherItem?.working
 +    readonly property string statusText: smartLauncherItem?.status ?? ""
 +    readonly property color statusColor: {
 +        if ((smartLauncherItem?.statusColor ?? "").length > 0) {
@@ -185,7 +224,7 @@ index 6506fca..a43903b 100644
      property Item audioStreamIcon: null
      property var audioStreams: []
      property bool delayAudioStreamIndicator: false
-@@ -467,6 +511,8 @@ PlasmaCore.ToolTipArea {
+@@ -467,6 +550,8 @@ PlasmaCore.ToolTipArea {
      KSvg.FrameSvgItem {
          id: frame
  
@@ -194,17 +233,18 @@ index 6506fca..a43903b 100644
          anchors {
              fill: parent
  
-@@ -530,7 +576,8 @@ PlasmaCore.ToolTipArea {
+@@ -530,7 +615,9 @@ PlasmaCore.ToolTipArea {
  
          anchors.fill: frame
          asynchronous: true
 -        active: task.smartLauncherItem && task.smartLauncherItem.progressVisible
-+        active: task.minimalIndicators ? task.indicatorProgressVisible
-+            : (task.smartLauncherItem && task.smartLauncherItem.progressVisible)
++        active: task.minimalIndicators
++            ? (task.indicatorProgressVisible && !task.tasksRoot.vertical)
++            : task.indicatorProgressVisible
  
          source: "TaskProgressOverlay.qml"
      }
-@@ -552,6 +599,7 @@ PlasmaCore.ToolTipArea {
+@@ -552,6 +639,7 @@ PlasmaCore.ToolTipArea {
          asynchronous: true
          active: height >= Kirigami.Units.iconSizes.small
                  && task.smartLauncherItem && task.smartLauncherItem.countVisible
@@ -212,7 +252,24 @@ index 6506fca..a43903b 100644
          source: "TaskBadgeOverlay.qml"
  
          function adjustMargin(isVertical: bool, size: real, margin: real): real {
-@@ -605,11 +653,18 @@ PlasmaCore.ToolTipArea {
+@@ -576,6 +664,16 @@ PlasmaCore.ToolTipArea {
+             active: task.highlighted
+             enabled: true
+ 
++            // Minimized tasks use a dimmed slot state in vertical docks.
++            opacity: task.minimalIndicators && task.tasksRoot.vertical
++                && task.modelValid && task.model.IsMinimized ? 0.48 : 1.0
++            Behavior on opacity {
++                NumberAnimation {
++                    duration: Kirigami.Units.longDuration
++                    easing.type: Easing.OutCubic
++                }
++            }
++
+             source: task.model.decoration
+         }
+ 
+@@ -605,11 +703,18 @@ PlasmaCore.ToolTipArea {
              anchors.centerIn: parent
              width: Math.min(parent.width, parent.height)
              height: width
@@ -233,10 +290,10 @@ index 6506fca..a43903b 100644
          id: label
  
 diff --git a/applets/taskmanager/qml/TaskBadgeOverlay.qml b/applets/taskmanager/qml/TaskBadgeOverlay.qml
-index 4dfada9..168e8fb 100644
+index 4dfada98ab086c50b1b128e6ab5023049b270dfe..6c80dbbcfbe96ac77de448110c1d652e9f40a63c 100644
 --- a/applets/taskmanager/qml/TaskBadgeOverlay.qml
 +++ b/applets/taskmanager/qml/TaskBadgeOverlay.qml
-@@ -1,109 +1,48 @@
+@@ -1,109 +1,59 @@
  /*
      SPDX-FileCopyrightText: 2016 Kai Uwe Broulik <kde@privat.broulik.de>
 +    SPDX-FileCopyrightText: 2026 Nizar
@@ -248,8 +305,9 @@ index 4dfada9..168e8fb 100644
 +
  import org.kde.kirigami as Kirigami
 -import org.kde.graphicaleffects as KGraphicalEffects
--import org.kde.plasma.plasmoid
 +import org.kde.plasma.components as PlasmaComponents3
++import org.kde.plasma.core as PlasmaCore
+ import org.kde.plasma.plasmoid
  
 +// Compact numeric marker; no duplicate icon or shader mask is rendered.
  Item {
@@ -302,7 +360,14 @@ index 4dfada9..168e8fb 100644
 -        sourceItem: icon
 -        hideSource: GraphicsInfo.api !== GraphicsInfo.Software
 -    }
--
++    readonly property int badgeHeight: root.height < Kirigami.Units.iconSizes.smallMedium ? 12 : 14
++    readonly property bool vertical: Plasmoid.formFactor === PlasmaCore.Types.Vertical
++    readonly property bool reverseMode: Plasmoid.configuration.reverseMode
++    // A left-edge panel's inner edge is on the right. Reverse mode rotates
++    // the task item, so the coordinate-space edge must be swapped as well.
++    readonly property bool innerEdgeOnRight:
++        ((Plasmoid.location === PlasmaCore.Types.LeftEdge) !== reverseMode)
+ 
 -    ShaderEffectSource {
 -        id: maskShaderSource
 -        sourceItem: badgeMask
@@ -322,7 +387,8 @@ index 4dfada9..168e8fb 100644
 -    }
 -
 -    Kirigami.Badge {
--        id: badgeRect
++    Rectangle {
+         id: badgeRect
 -
 -        anchors.right: parent.right
 -        anchors.rightMargin: root.extraHorizontalOffset
@@ -347,10 +413,9 @@ index 4dfada9..168e8fb 100644
 -                return i18nc("'k' is a suffix for 'thousand'; keep to one character or else the badge could overflow!", "%1k", rounded);
 -            } else {
 -               return unreadCount.toLocaleString(Qt.locale(), 'f', 0);
-+    readonly property int badgeHeight: icon.height < Kirigami.Units.iconSizes.smallMedium ? 12 : 14
-+
-+    Rectangle {
-+        x: root.width - width + 3
++        x: root.vertical
++            ? (root.innerEdgeOnRight ? root.width - width - 2 : -2)
++            : root.width - width + 3
 +        y: -4
 +        width: Math.max(root.badgeHeight, Math.ceil(countLabel.implicitWidth) + 6)
 +        height: root.badgeHeight
@@ -380,7 +445,7 @@ index 4dfada9..168e8fb 100644
          }
      }
 diff --git a/applets/taskmanager/qml/TaskProgressOverlay.qml b/applets/taskmanager/qml/TaskProgressOverlay.qml
-index 5068290..5e2f5cc 100644
+index 50682907f31dc5207944ada808c5429dd548be00..5e2f5ccb4d49af5f9807f0d35046efed9fc7e82d 100644
 --- a/applets/taskmanager/qml/TaskProgressOverlay.qml
 +++ b/applets/taskmanager/qml/TaskProgressOverlay.qml
 @@ -1,5 +1,6 @@
@@ -483,10 +548,10 @@ index 5068290..5e2f5cc 100644
  }
 diff --git a/applets/taskmanager/qml/TaskStateIndicators.qml b/applets/taskmanager/qml/TaskStateIndicators.qml
 new file mode 100644
-index 0000000..22f503d
+index 0000000000000000000000000000000000000000..c052183b03fa3e91d25d79c5c966c08fa8abb6e9
 --- /dev/null
 +++ b/applets/taskmanager/qml/TaskStateIndicators.qml
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,454 @@
 +/*
 +    SPDX-FileCopyrightText: 2026 Nizar
 +
@@ -497,9 +562,12 @@ index 0000000..22f503d
 +import Qt5Compat.GraphicalEffects
 +
 +import org.kde.kirigami as Kirigami
++import org.kde.plasma.core as PlasmaCore
 +import org.kde.plasma.plasmoid
 +
 +// Pixel-aligned marks on the app icon's invisible bounding frame.
++// Horizontal panels retain Plasma-style bottom marks. Vertical panels move
++// every window-state mark to the icon side facing the panel's inner edge.
 +Item {
 +    id: root
 +
@@ -511,210 +579,436 @@ index 0000000..22f503d
 +    readonly property bool modelValid: model !== null && model !== undefined
 +    readonly property bool modelActive: modelValid && model.IsActive
 +    readonly property bool modelMinimized: modelValid && model.IsMinimized
++    readonly property bool vertical: taskItem.tasksRoot.vertical
++    readonly property bool reverseMode: Plasmoid.configuration.reverseMode
++    // A left-edge panel's inner edge is on the right. Reverse mode rotates
++    // the task item, so the coordinate-space edge must be swapped as well.
++    readonly property bool innerEdgeOnRight:
++        ((Plasmoid.location === PlasmaCore.Types.LeftEdge) !== reverseMode)
 +    readonly property int dotSize: width < Kirigami.Units.iconSizes.smallMedium ? 3 : 4
 +    readonly property int lineHeight: 2
 +    readonly property int bottomOffset: 3
++    readonly property real edgeBarX: innerEdgeOnRight ? width + 1 : -3
++    readonly property real edgeDotX: innerEdgeOnRight ? width + 1 : -dotSize - 1
 +    readonly property bool badgeVisible: !!taskItem.smartLauncherItem
 +        && taskItem.smartLauncherItem.countVisible && taskItem.smartLauncherItem.count > 0
 +    readonly property bool suppressWindowMark: taskItem.indicatorProgressVisible
 +    readonly property bool focused: modelActive && !suppressWindowMark
++    readonly property bool openState: !modelActive && !modelMinimized
++        && !taskItem.isBackground && taskItem.windowCount === 1 && !suppressWindowMark
++    readonly property bool multipleState: !modelActive && !modelMinimized
++        && !taskItem.isBackground && taskItem.windowCount > 1 && !suppressWindowMark
++    readonly property bool backgroundState: taskItem.isBackground
++        && !modelActive && !modelMinimized && !suppressWindowMark
++    readonly property bool minimizedState: !modelActive && modelMinimized && !suppressWindowMark
 +    readonly property int focusedStyle: Plasmoid.configuration.activeIndicatorStyle
 +    readonly property color normalColor: "#d8dde5"
 +    readonly property color mutedColor: "#697386"
++    readonly property color activeColor: "#38bdf8"
 +    readonly property color cyanColor: "#22d3ee"
 +    readonly property color amberColor: "#fbbf24"
++    readonly property color errorColor: "#f87171"
 +    readonly property color alertColor: "#facc15"
++    readonly property color notificationColor: "#38bdf8"
++    readonly property color progressColor: taskItem.indicatorProgressState === "error"
++        ? errorColor : (taskItem.indicatorProgressState === "paused" ? amberColor : cyanColor)
 +
-+    // Optional focused-window variant: a soft glow behind the invisible frame.
-+    RectangularGlow {
-+        visible: root.focused && root.focusedStyle === 2
-+        x: -4
-+        y: -4
-+        width: root.width + 8
-+        height: root.height + 8
-+        glowRadius: 4
-+        spread: 0.08
-+        color: "#5260a5fa"
-+        cornerRadius: 6
-+        opacity: 0.65
-+    }
-+
-+    // Optional focused-window variant: an open U-shaped container bracket.
++    // Existing horizontal-panel behavior.
 +    Item {
-+        visible: root.focused && root.focusedStyle === 1
++        id: horizontalIndicators
++        anchors.fill: parent
++        visible: !root.vertical
 +
-+        Rectangle {
-+            x: -3
-+            y: Math.round(root.height * 0.22)
-+            width: 1
-+            height: Math.round(root.height * 0.78) + 2
-+            color: root.normalColor
++        // Optional focused-window variant: a soft glow behind the invisible frame.
++        RectangularGlow {
++            visible: root.focused && root.focusedStyle === 2
++            x: -4
++            y: -4
++            width: root.width + 8
++            height: root.height + 8
++            glowRadius: 4
++            spread: 0.08
++            color: "#5260a5fa"
++            cornerRadius: 6
++            opacity: 0.65
 +        }
-+        Rectangle {
-+            x: -3
-+            y: root.height + 2
-+            width: root.width + 6
-+            height: root.lineHeight
-+            color: root.normalColor
-+        }
-+        Rectangle {
-+            x: root.width + 2
-+            y: Math.round(root.height * 0.22)
-+            width: 1
-+            height: Math.round(root.height * 0.78) + 2
-+            color: root.normalColor
-+        }
-+    }
 +
-+    // Focused foreground window (default style): classic crisp underline.
-+    Rectangle {
-+        visible: root.focused && root.focusedStyle === 0
-+        anchors.horizontalCenter: parent.horizontalCenter
-+        y: root.height + root.bottomOffset
-+        width: Math.round(root.width * 0.62)
-+        height: root.lineHeight
-+        color: root.normalColor
-+    }
++        // Optional focused-window variant: an open U-shaped container bracket.
++        Item {
++            visible: root.focused && root.focusedStyle === 1
 +
-+    // Minimized window: same geometry, deliberately lower contrast.
-+    Rectangle {
-+        visible: !root.modelActive && root.modelMinimized && !root.suppressWindowMark
-+        anchors.horizontalCenter: parent.horizontalCenter
-+        y: root.height + root.bottomOffset
-+        width: Math.round(root.width * 0.54)
-+        height: root.lineHeight
-+        color: root.mutedColor
-+    }
-+
-+    // One open instance / two or more open instances.
-+    Row {
-+        visible: !root.modelActive && !root.modelMinimized && !root.taskItem.isBackground
-+            && root.taskItem.windowCount > 0 && !root.suppressWindowMark
-+        anchors.horizontalCenter: parent.horizontalCenter
-+        y: root.height + root.bottomOffset
-+        spacing: 3
-+
-+        Rectangle {
-+            width: root.dotSize
-+            height: root.dotSize
-+            radius: width / 2
-+            color: root.normalColor
-+        }
-+        Rectangle {
-+            visible: root.taskItem.windowCount > 1
-+            width: root.dotSize
-+            height: root.dotSize
-+            radius: width / 2
-+            color: root.normalColor
-+        }
-+    }
-+
-+    // Window on another virtual desktop.
-+    Rectangle {
-+        visible: root.taskItem.isBackground && !root.modelActive && !root.modelMinimized
-+            && !root.suppressWindowMark
-+        x: -root.dotSize - 3
-+        anchors.verticalCenter: parent.verticalCenter
-+        width: root.dotSize
-+        height: root.dotSize
-+        radius: width / 2
-+        color: root.mutedColor
-+    }
-+
-+    // Favorite launcher with no running window.
-+    Rectangle {
-+        visible: root.modelValid && root.model.IsLauncher && root.taskItem.windowCount === 0 && !root.model.IsStartup
-+        anchors.horizontalCenter: parent.horizontalCenter
-+        y: -root.dotSize - 2
-+        width: root.dotSize
-+        height: root.dotSize
-+        radius: width / 2
-+        color: root.mutedColor
-+    }
-+
-+    // Elevated process (effective UID 0), supplied by the existing backend.
-+    Kirigami.Icon {
-+        visible: root.taskItem.isAdmin
-+        anchors.horizontalCenter: parent.horizontalCenter
-+        y: -5
-+        width: 10
-+        height: 10
-+        source: "object-locked"
-+        isMask: true
-+        color: root.normalColor
-+    }
-+
-+    // Optional application-reported online/connected status.
-+    Rectangle {
-+        id: statusDot
-+        visible: root.taskItem.statusText.length > 0 && !root.badgeVisible
-+        x: root.width - width + 1
-+        y: -2
-+        width: root.dotSize + 1
-+        height: root.dotSize + 1
-+        radius: width / 2
-+        color: root.taskItem.statusColor
-+    }
-+
-+    // Unread activity. A numeric count takes the same slot and suppresses this dot.
-+    Rectangle {
-+        visible: root.taskItem.hasNotification && !root.badgeVisible
-+        x: root.width - width + 1 - (statusDot.visible ? statusDot.width + 3 : 0)
-+        y: -2
-+        width: root.dotSize + 1
-+        height: root.dotSize + 1
-+        radius: width / 2
-+        color: root.normalColor
-+    }
-+
-+    // Attention required, separate from failed-job red.
-+    Rectangle {
-+        visible: root.taskItem.needsAttention
-+        x: root.width - width + 2
-+        y: root.height - height - 1
-+        width: root.dotSize + 2
-+        height: root.dotSize + 2
-+        radius: width / 2
-+        color: root.alertColor
-+        border.width: 1
-+        border.color: "#66facc15"
-+    }
-+
-+    // Startup/custom-busy spinner on the frame, never over the app icon itself.
-+    Item {
-+        id: workingSpinner
-+        visible: root.taskItem.isWorking
-+        x: root.width - 8
-+        y: Math.round((root.height - 14) / 2)
-+        width: 14
-+        height: 14
-+
-+        Canvas {
-+            anchors.fill: parent
-+            onPaint: {
-+                const context = getContext("2d");
-+                context.reset();
-+                context.strokeStyle = root.cyanColor;
-+                context.lineWidth = 1.5;
-+                context.lineCap = "round";
-+                context.beginPath();
-+                context.arc(width / 2, height / 2, 5, -Math.PI / 2, Math.PI);
-+                context.stroke();
++            Rectangle {
++                x: -3
++                y: Math.round(root.height * 0.22)
++                width: 1
++                height: Math.round(root.height * 0.78) + 2
++                color: root.normalColor
++            }
++            Rectangle {
++                x: -3
++                y: root.height + 2
++                width: root.width + 6
++                height: root.lineHeight
++                color: root.normalColor
++            }
++            Rectangle {
++                x: root.width + 2
++                y: Math.round(root.height * 0.22)
++                width: 1
++                height: Math.round(root.height * 0.78) + 2
++                color: root.normalColor
 +            }
 +        }
 +
-+        RotationAnimation on rotation {
-+            running: workingSpinner.visible
-+            from: 0
-+            to: 360
-+            duration: 1000
-+            loops: Animation.Infinite
++        // Focused foreground window (default style): classic crisp underline.
++        Rectangle {
++            visible: root.focused && root.focusedStyle === 0
++            anchors.horizontalCenter: parent.horizontalCenter
++            y: root.height + root.bottomOffset
++            width: Math.round(root.width * 0.62)
++            height: root.lineHeight
++            color: root.normalColor
++        }
++
++        // Minimized window: same geometry, deliberately lower contrast.
++        Rectangle {
++            visible: root.minimizedState
++            anchors.horizontalCenter: parent.horizontalCenter
++            y: root.height + root.bottomOffset
++            width: Math.round(root.width * 0.54)
++            height: root.lineHeight
++            color: root.mutedColor
++        }
++
++        // One open instance / two or more open instances.
++        Row {
++            visible: root.openState || root.multipleState
++            anchors.horizontalCenter: parent.horizontalCenter
++            y: root.height + root.bottomOffset
++            spacing: 3
++
++            Rectangle {
++                width: root.dotSize
++                height: root.dotSize
++                radius: width / 2
++                color: root.normalColor
++            }
++            Rectangle {
++                visible: root.multipleState
++                width: root.dotSize
++                height: root.dotSize
++                radius: width / 2
++                color: root.normalColor
++            }
++        }
++
++        // Window on another virtual desktop.
++        Rectangle {
++            visible: root.backgroundState
++            x: -root.dotSize - 3
++            anchors.verticalCenter: parent.verticalCenter
++            width: root.dotSize
++            height: root.dotSize
++            radius: width / 2
++            color: root.mutedColor
++        }
++
++        // Favorite launcher with no running window.
++        Rectangle {
++            visible: root.modelValid && root.model.IsLauncher
++                && root.taskItem.windowCount === 0 && !root.model.IsStartup
++            anchors.horizontalCenter: parent.horizontalCenter
++            y: -root.dotSize - 2
++            width: root.dotSize
++            height: root.dotSize
++            radius: width / 2
++            color: root.mutedColor
++        }
++
++        // Elevated process (effective UID 0), supplied by the existing backend.
++        Kirigami.Icon {
++            visible: root.taskItem.isAdmin
++            anchors.horizontalCenter: parent.horizontalCenter
++            y: -5
++            width: 10
++            height: 10
++            source: "object-locked"
++            isMask: true
++            color: root.normalColor
++        }
++
++        // Optional application-reported online/connected status.
++        Rectangle {
++            id: horizontalStatusDot
++            visible: root.taskItem.statusText.length > 0 && !root.badgeVisible
++            x: root.width - width + 1
++            y: -2
++            width: root.dotSize + 1
++            height: root.dotSize + 1
++            radius: width / 2
++            color: root.taskItem.statusColor
++        }
++
++        // Unread activity. A numeric count takes the same slot and suppresses this dot.
++        Rectangle {
++            visible: root.taskItem.hasNotification && !root.badgeVisible
++            x: root.width - width + 1
++                - (horizontalStatusDot.visible ? horizontalStatusDot.width + 3 : 0)
++            y: -2
++            width: root.dotSize + 1
++            height: root.dotSize + 1
++            radius: width / 2
++            color: root.notificationColor
++        }
++
++        // Attention required, separate from failed-job red.
++        Rectangle {
++            visible: root.taskItem.needsAttention
++            x: root.width - width + 2
++            y: root.height - height - 1
++            width: root.dotSize + 2
++            height: root.dotSize + 2
++            radius: width / 2
++            color: root.alertColor
++            border.width: 1
++            border.color: "#66facc15"
++        }
++
++        // Startup/custom-busy spinner on the frame, never over the app icon itself.
++        Item {
++            id: horizontalWorkingSpinner
++            visible: root.taskItem.isWorking
++            x: root.width - 8
++            y: Math.round((root.height - 14) / 2)
++            width: 14
++            height: 14
++
++            Canvas {
++                anchors.fill: parent
++                onPaint: {
++                    const context = getContext("2d");
++                    context.reset();
++                    context.strokeStyle = root.cyanColor;
++                    context.lineWidth = 1.5;
++                    context.lineCap = "round";
++                    context.beginPath();
++                    context.arc(width / 2, height / 2, 5, -Math.PI / 2, Math.PI);
++                    context.stroke();
++                }
++            }
++
++            RotationAnimation on rotation {
++                running: horizontalWorkingSpinner.visible
++                from: 0
++                to: 360
++                duration: 1000
++                loops: Animation.Infinite
++            }
++        }
++    }
++
++    // Vertical dock/taskbar behavior: all primary window marks live on the
++    // icon's panel-facing inner edge instead of below the icon.
++    Item {
++        id: verticalIndicators
++        anchors.fill: parent
++        visible: root.vertical
++
++        // Active foreground window: a clear vertical inner-edge bar.
++        Rectangle {
++            visible: root.focused
++            x: root.edgeBarX
++            width: 3
++            height: Math.max(12, Math.round(root.height * 0.64))
++            anchors.verticalCenter: parent.verticalCenter
++            radius: 1.5
++            color: root.activeColor
++        }
++
++        // Open window: four faint dashed segments on the inner edge.
++        Column {
++            visible: root.openState
++            x: root.innerEdgeOnRight ? root.width + 1 : -2
++            anchors.verticalCenter: parent.verticalCenter
++            spacing: 2
++
++            Repeater {
++                model: 4
++                Rectangle {
++                    width: 1
++                    height: 3
++                    radius: 0.5
++                    color: root.mutedColor
++                    opacity: 0.78
++                }
++            }
++        }
++
++        // Multiple windows: two stacked dots on the inner edge.
++        Column {
++            visible: root.multipleState
++            x: root.edgeDotX
++            anchors.verticalCenter: parent.verticalCenter
++            spacing: 3
++
++            Rectangle {
++                width: root.dotSize
++                height: root.dotSize
++                radius: width / 2
++                color: root.normalColor
++            }
++            Rectangle {
++                width: root.dotSize
++                height: root.dotSize
++                radius: width / 2
++                color: root.normalColor
++            }
++        }
++
++        // Background window: one muted edge dot.
++        Rectangle {
++            visible: root.backgroundState
++            x: root.edgeDotX
++            anchors.verticalCenter: parent.verticalCenter
++            width: root.dotSize
++            height: root.dotSize
++            radius: width / 2
++            color: root.mutedColor
++        }
++
++        // Minimized window: a short, deliberately dim inner edge.
++        Rectangle {
++            visible: root.minimizedState
++            x: root.edgeBarX
++            width: 2
++            height: Math.max(8, Math.round(root.height * 0.34))
++            anchors.verticalCenter: parent.verticalCenter
++            radius: 1
++            color: root.mutedColor
++        }
++
++        // Task progress: a vertical inner-edge track. Paused is amber and a
++        // failed job fills the track red.
++        Rectangle {
++            id: verticalProgressTrack
++            visible: taskItem.indicatorProgressVisible
++            x: root.edgeBarX
++            width: 3
++            height: Math.max(14, Math.round(root.height * 0.68))
++            anchors.verticalCenter: parent.verticalCenter
++            radius: 1.5
++            color: "#3f4654"
++
++            Rectangle {
++                anchors.top: parent.top
++                anchors.left: parent.left
++                width: parent.width
++                height: taskItem.indicatorProgressState === "error"
++                    ? parent.height
++                    : Math.max(2, Math.round(parent.height * taskItem.indicatorProgress / 100))
++                radius: parent.radius
++                color: root.progressColor
++            }
++        }
++
++        // Favorite launcher with no running window.
++        Rectangle {
++            id: verticalPinnedDot
++            visible: root.modelValid && root.model.IsLauncher
++                && root.taskItem.windowCount === 0 && !root.model.IsStartup
++            anchors.horizontalCenter: parent.horizontalCenter
++            y: -root.dotSize - 2
++            width: root.dotSize
++            height: root.dotSize
++            radius: width / 2
++            color: root.mutedColor
++        }
++
++        // Elevated process (effective UID 0), supplied by the existing backend.
++        Kirigami.Icon {
++            visible: root.taskItem.isAdmin
++            anchors.horizontalCenter: parent.horizontalCenter
++            y: verticalPinnedDot.visible ? 7 : -5
++            width: 10
++            height: 10
++            source: "object-locked"
++            isMask: true
++            color: root.normalColor
++        }
++
++        // Optional application-reported online/connected status.
++        Rectangle {
++            id: verticalStatusDot
++            visible: root.taskItem.statusText.length > 0 && !root.badgeVisible
++            x: root.innerEdgeOnRight ? root.width - width - 1 : 1
++            y: -2
++            width: root.dotSize + 1
++            height: root.dotSize + 1
++            radius: width / 2
++            color: root.taskItem.statusColor
++        }
++
++        // Unread notification dot. When status is present, stack the two
++        // compact dots vertically along the inner side.
++        Rectangle {
++            visible: root.taskItem.hasNotification && !root.badgeVisible
++            x: root.innerEdgeOnRight ? root.width - width - 1 : 1
++            y: verticalStatusDot.visible ? verticalStatusDot.height + 2 : -2
++            width: root.dotSize + 1
++            height: root.dotSize + 1
++            radius: width / 2
++            color: root.notificationColor
++        }
++
++        // Attention required, separate from failed-job red.
++        Rectangle {
++            visible: root.taskItem.needsAttention
++            x: root.innerEdgeOnRight ? root.width - width - 2 : 2
++            y: root.height - height - 2
++            width: root.dotSize + 2
++            height: root.dotSize + 2
++            radius: width / 2
++            color: root.alertColor
++            border.width: 1
++            border.color: "#66facc15"
++        }
++
++        // Startup/custom-busy spinner just inside the inner edge.
++        Item {
++            id: verticalWorkingSpinner
++            visible: root.taskItem.isWorking
++            x: root.innerEdgeOnRight ? root.width - width : 0
++            y: Math.round((root.height - height) / 2)
++            width: 14
++            height: 14
++
++            Canvas {
++                anchors.fill: parent
++                onPaint: {
++                    const context = getContext("2d");
++                    context.reset();
++                    context.strokeStyle = root.cyanColor;
++                    context.lineWidth = 1.5;
++                    context.lineCap = "round";
++                    context.beginPath();
++                    context.arc(width / 2, height / 2, 5, -Math.PI / 2, Math.PI);
++                    context.stroke();
++                }
++            }
++
++            RotationAnimation on rotation {
++                running: verticalWorkingSpinner.visible
++                from: 0
++                to: 360
++                duration: 1000
++                loops: Animation.Infinite
++            }
 +        }
 +    }
 +}
 diff --git a/applets/taskmanager/qml/TaskStateModel.qml b/applets/taskmanager/qml/TaskStateModel.qml
 new file mode 100644
-index 0000000..c1b7741
+index 0000000000000000000000000000000000000000..c1b7741947a2ddd848b1ebdeb3d3006f9607a22a
 --- /dev/null
 +++ b/applets/taskmanager/qml/TaskStateModel.qml
 @@ -0,0 +1,148 @@
@@ -867,7 +1161,7 @@ index 0000000..c1b7741
 +    Component.onCompleted: rebuild()
 +}
 diff --git a/applets/taskmanager/qml/main.qml b/applets/taskmanager/qml/main.qml
-index 969460c..78fa316 100644
+index 969460c38cf818863935aecff5d6caff9e6d98eb..78fa316dcd59628d85fe3a3f031bf32460e45177 100644
 --- a/applets/taskmanager/qml/main.qml
 +++ b/applets/taskmanager/qml/main.qml
 @@ -39,6 +39,9 @@ PlasmoidItem {
@@ -881,7 +1175,7 @@ index 969460c..78fa316 100644
      property alias taskList: taskList
  
 diff --git a/applets/taskmanager/smartlauncherbackend.cpp b/applets/taskmanager/smartlauncherbackend.cpp
-index 803b447..0d1419d 100644
+index 803b447edef26e38eb0f3f92c7a22cdfd3876c13..0d1419d383da29a3c78ecfd4ca723dd9647bbdcb 100644
 --- a/applets/taskmanager/smartlauncherbackend.cpp
 +++ b/applets/taskmanager/smartlauncherbackend.cpp
 @@ -138,6 +138,34 @@ bool Backend::urgent(const QString &uri) const
@@ -950,7 +1244,7 @@ index 803b447..0d1419d 100644
  
  void Backend::onServiceUnregistered(const QString &service)
 diff --git a/applets/taskmanager/smartlauncherbackend.h b/applets/taskmanager/smartlauncherbackend.h
-index 5354efb..b5e34de 100644
+index 5354efb85f1bbcf78838bc39336c9373df8c84fe..b5e34de90a544a439c7707e8891bff0d104c2a6f 100644
 --- a/applets/taskmanager/smartlauncherbackend.h
 +++ b/applets/taskmanager/smartlauncherbackend.h
 @@ -9,6 +9,7 @@
@@ -998,7 +1292,7 @@ index 5354efb..b5e34de 100644
      void reloadRequested(const QString &uri);
      void launcherRemoved(const QString &uri);
 diff --git a/applets/taskmanager/smartlauncheritem.cpp b/applets/taskmanager/smartlauncheritem.cpp
-index 2eadd2f..caf7b73 100644
+index 2eadd2fa93f52284a4bd9332915cf48ef99b7d26..caf7b73dbc6d257a57b575524f01dc51022367b0 100644
 --- a/applets/taskmanager/smartlauncheritem.cpp
 +++ b/applets/taskmanager/smartlauncheritem.cpp
 @@ -74,6 +74,36 @@ void Item::init()
@@ -1133,7 +1427,7 @@ index 2eadd2f..caf7b73 100644
 +
  #include "moc_smartlauncheritem.cpp"
 diff --git a/applets/taskmanager/smartlauncheritem.h b/applets/taskmanager/smartlauncheritem.h
-index eb06b43..24303f7 100644
+index eb06b43aaac45dc387b7d1f4bed1b5feae93259c..24303f7e6cc3f1d779127e4f961f32d9da8fcfd5 100644
 --- a/applets/taskmanager/smartlauncheritem.h
 +++ b/applets/taskmanager/smartlauncheritem.h
 @@ -28,6 +28,11 @@ class Item : public QObject

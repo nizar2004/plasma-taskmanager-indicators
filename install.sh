@@ -7,6 +7,7 @@ export GIT_PAGER=cat
 
 readonly REPO_URL="https://github.com/nizar2004/plasma-taskmanager-indicators.git"
 readonly REPO_REF="${PLASMA_INDICATORS_REF:-main}"
+readonly RELEASE_VERSION="2.0.0"
 readonly PLUGIN_PATH="/usr/lib/qt6/plugins/plasma/applets/org.kde.plasma.taskmanager.so"
 readonly DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 readonly BACKUP_ROOT="$DATA_HOME/plasma-taskmanager-indicators"
@@ -92,7 +93,12 @@ if [[ -f "$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc" ]]; then
     cp -a "$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc" \
         "$backup_dir/plasma-org.kde.plasma.desktop-appletsrc.before"
 fi
-sha256sum "$backup_dir"/*.so.* > "$backup_dir/SHA256SUMS"
+(
+    cd "$backup_dir"
+    sha256sum org.kde.plasma.taskmanager.so.previous \
+        org.kde.plasma.taskmanager.so.patched \
+        "$(basename "$patch_file")" > SHA256SUMS
+)
 
 log "Installing the patched plugin atomically (backup: $backup_dir)"
 sudo -v
@@ -133,8 +139,10 @@ PY
             --group Configuration --group General)
         log "Enabling indicators for containment $containment, applet $applet"
         kwriteconfig6 --notify "${config_args[@]}" --key minimalIndicators true
-        # Required for the other-workspace side-dot state.
+        # Required for the other-workspace/activity background edge marker.
         kwriteconfig6 --notify "${config_args[@]}" --key showOnlyCurrentDesktop false
+        kwriteconfig6 --notify "${config_args[@]}" --key showOnlyCurrentActivity false
+        kwriteconfig6 --notify "${config_args[@]}" --key showOnlyCurrentScreen false
     done
 }
 configure_applets
@@ -167,7 +175,10 @@ install -m 0755 "$source_dir/test-indicators.py" "$BACKUP_ROOT/test-indicators.p
 cat > "$BACKUP_ROOT/installed.conf" <<EOF
 repository=$REPO_URL
 reference=$REPO_REF
+release=$RELEASE_VERSION
 plasma_version=$plasma_version
+patch_sha256=$(sha256sum "$patch_file" | cut -d' ' -f1)
+plugin_sha256=$(sha256sum "$built_plugin" | cut -d' ' -f1)
 backup_dir=$backup_dir
 installed_at=$(date --iso-8601=seconds)
 EOF
